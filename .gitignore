@@ -4,3 +4,10 @@
 .env.local
 .vscode
 .cursor
+
+data/
+data_lakehouse/
+.venv/
+web
+
+__pycache__/

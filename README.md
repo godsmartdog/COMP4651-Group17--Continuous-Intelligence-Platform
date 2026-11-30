@@ -37,3 +37,46 @@ docker compose run --rm spark-pipeline \
 
 The API uses the saved dense embeddings for semantic query scores and keeps
 its existing TF-IDF semantic fallback when a snapshot has no dense index.
+
+## Publish a Gold catalog snapshot
+
+The Spark pipeline writes validated versioned Parquet snapshots to the
+lakehouse. Publish the selected snapshot to PostgreSQL only after the Gold
+quality checks pass. The publisher builds matching retrieval indexes first,
+then inserts the candidate rows and switches the active snapshot in one
+PostgreSQL transaction.
+
+Ingestion output is expected under `4_spark_pipeline/data/bronze`, with
+`gharchive/` and `github_api/` subdirectories. Run a full catalog rebuild with:
+
+```bash
+docker compose run --rm --build spark-pipeline \
+  python3 -m catalog.build_catalog \
+  --bronze-root /workspace/4_spark_pipeline/data/bronze \
+  --lake-root /app/data_lakehouse
+```
+
+For subsequent updates, use the incremental processor with the same roots:
+
+```bash
+docker compose run --rm spark-pipeline \
+  python3 -m catalog.incremental \
+  --bronze-root /workspace/4_spark_pipeline/data/bronze \
+  --lake-root /app/data_lakehouse
+```
+
+Publish the validated `CURRENT` snapshot to PostgreSQL:
+
+```bash
+docker compose run --rm spark-pipeline \
+  python3 -m catalog.publish_postgres \
+  --lake-root /app/data_lakehouse
+```
+
+To publish a specific validated snapshot, pass `--snapshot-id <id>`. The
+optional `--incr-runtime-min <minutes>` value records measured incremental
+runtime; it defaults to `0` when no measurement is available. The pipeline
+resolves Java from `JAVA_HOME` or `PATH` and uses the installed PySpark bundle
+when `HADOOP_HOME` is not set. If host port `5432` is already occupied, prefix
+the Compose commands with `POSTGRES_PORT=5433` (or another available host
+port).

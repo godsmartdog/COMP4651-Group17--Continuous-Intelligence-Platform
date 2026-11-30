@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Saved Watchlist · GitPulse Intelligence</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/styles.css" />
+  <script src="./js/auth.js"></script>
+  <script>const CURRENT_USER = requireAuth();</script>
+</head>
+<body class="app-page" data-page="watchlist">
+
+  <header id="shared-navbar" class="top-navbar"></header>
+
+  <main class="page-container">
+    <div class="page-header-row">
+      <div>
+        <h1 class="page-title">★ Saved Repositories</h1>
+        <p class="page-subtitle">Repositories saved during discovery and peer evaluation, stored in PostgreSQL user profiles.</p>
+      </div>
+      <div class="toolbar-controls">
+        <input id="repo-search" type="text" placeholder="Filter saved repos..." class="toolbar-input" />
+        <a href="./index.html" class="btn-auth-secondary" style="text-decoration:none;">← Back to For You Feed</a>
+      </div>
+    </div>
+
+    <section class="surface-card">
+      <div class="table-card-header">
+        <span id="table-subtitle" class="section-heading">Saved Candidate List</span>
+        <span id="table-count" class="section-hint font-mono">0 repositories</span>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Repository &amp; Topics</th>
+              <th>7d Observed Trend</th>
+              <th class="text-right">Observed Stars (24h)</th>
+              <th class="text-right">Momentum Z</th>
+              <th>Recency</th>
+              <th class="text-right">Saved</th>
+            </tr>
+          </thead>
+          <tbody id="leaderboard-body"></tbody>
+        </table>
+      </div>
+      <div id="empty-state" class="empty-box hidden">
+        <div class="section-heading">Your watchlist is empty</div>
+        <p class="section-hint">Click ★ on any candidate in your For You feed or Global Catalog to save it here.</p>
+        <a href="./index.html" class="btn-auth-secondary" style="text-decoration:none;">Explore Personalized Feed →</a>
+      </div>
+    </section>
+  </main>
+
+  <div id="shared-modals"></div>
+
+  <script src="./js/api.js"></script>
+  <script src="./js/charts.js"></script>
+</body>
+</html>

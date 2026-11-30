@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     selected_tags TEXT[] NOT NULL DEFAULT '{}',
     signal_goals TEXT[] NOT NULL DEFAULT '{}',
     workflow_query TEXT NOT NULL DEFAULT '',
+    onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS user_feedback (
     is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     relevance_score SMALLINT,
     is_unfamiliar BOOLEAN NOT NULL DEFAULT TRUE,
+    study_rated BOOLEAN NOT NULL DEFAULT FALSE,
     generating_model VARCHAR(128),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -2,7 +2,9 @@ import json
 import math
 import os
 import pickle
+import threading
 import time
+from pathlib import Path
 from typing import List, Optional
 
 import numpy as np
@@ -59,16 +61,72 @@ INDEX_CACHE = {
     "semantic_vectorizer": None,
     "semantic_matrix": None,
     "dense_embeddings": None,
+    "tfidf_index_path": None,
+    "embed_index_path": None,
 }
+EMBEDDING_MODEL = None
+EMBEDDING_MODEL_LOCK = threading.Lock()
+
+
+def get_data_lakehouse_dir() -> Path:
+    default_dir = Path(__file__).resolve().parents[1] / "data_lakehouse"
+    return Path(os.getenv("DATA_LAKEHOUSE_DIR", default_dir)).resolve()
+
+
+def resolve_index_path(index_path: Optional[str]) -> Optional[Path]:
+    if not index_path:
+        return None
+    path = Path(index_path)
+    if not path.is_absolute():
+        path = get_data_lakehouse_dir() / path
+    return path
+
+
+def get_embedding_model():
+    global EMBEDDING_MODEL
+    if EMBEDDING_MODEL is None:
+        with EMBEDDING_MODEL_LOCK:
+            if EMBEDDING_MODEL is None:
+                from sentence_transformers import SentenceTransformer
+
+                model_path = Path(os.getenv(
+                    "EMBEDDING_MODEL_PATH",
+                    get_data_lakehouse_dir() / "models" / "all-MiniLM-L6-v2",
+                )).resolve()
+                if not model_path.is_dir():
+                    raise FileNotFoundError(
+                        f"Published dense index requires the local embedding model at {model_path}."
+                    )
+                model_info_path = model_path / "model-info.json"
+                if not model_info_path.is_file():
+                    raise FileNotFoundError(
+                        f"Embedding model metadata does not exist: {model_info_path}"
+                    )
+                model_info = json.loads(model_info_path.read_text(encoding="utf-8"))
+                expected_model = os.getenv(
+                    "EMBEDDING_MODEL_NAME",
+                    "sentence-transformers/all-MiniLM-L6-v2",
+                )
+                if model_info.get("model_name") != expected_model:
+                    raise ValueError("Local embedding model does not match configured model.")
+                EMBEDDING_MODEL = SentenceTransformer(str(model_path))
+    return EMBEDDING_MODEL
 
 
 def ensure_snapshot_indexes_loaded(snapshot_row: dict, repos: list):
     """Loads precomputed offline indexes from disk if available, else fits fast snapshot TF-IDF."""
     snap_id = snapshot_row["snapshot_id"]
-    if INDEX_CACHE["snapshot_id"] == snap_id and len(INDEX_CACHE["repo_names"]) == len(repos):
+    repo_names = [r["repo_name"] for r in repos]
+    tfidf_path = snapshot_row.get("tfidf_index_path")
+    embed_path = snapshot_row.get("embed_index_path")
+    if (
+        INDEX_CACHE["snapshot_id"] == snap_id
+        and INDEX_CACHE["repo_names"] == repo_names
+        and INDEX_CACHE["tfidf_index_path"] == tfidf_path
+        and INDEX_CACHE["embed_index_path"] == embed_path
+    ):
         return
 
-    repo_names = [r["repo_name"] for r in repos]
     lexical_docs = [
         f"{r['repo_name']} {r.get('description') or ''} {' '.join(r.get('topics') or [])} {r.get('language') or ''}"
         for r in repos
@@ -79,20 +137,46 @@ def ensure_snapshot_indexes_loaded(snapshot_row: dict, repos: list):
     ]
 
     # Check if Part 4 offline Spark/ML indexer wrote artifacts for this snapshot
-    tfidf_path = snapshot_row.get("tfidf_index_path")
-    embed_path = snapshot_row.get("embed_index_path")
-
-    if tfidf_path and os.path.exists(tfidf_path):
-        with open(tfidf_path, "rb") as f:
+    tfidf_file = resolve_index_path(tfidf_path)
+    if tfidf_path and not tfidf_file.is_file():
+        raise FileNotFoundError(f"Published TF-IDF index does not exist: {tfidf_file}")
+    if tfidf_file:
+        with tfidf_file.open("rb") as f:
             saved = pickle.load(f)
-            tfidf_vec, tfidf_mat = saved["vectorizer"], saved["matrix"]
+        if saved.get("snapshot_id", snap_id) != snap_id:
+            raise ValueError(f"TF-IDF index snapshot does not match active snapshot {snap_id}.")
+        saved_repo_names = saved.get("repo_names")
+        if saved_repo_names is not None and saved_repo_names != repo_names:
+            raise ValueError("TF-IDF index repository order does not match active catalog order.")
+        tfidf_vec, tfidf_mat = saved["vectorizer"], saved["matrix"]
+        if tfidf_mat.shape[0] != len(repos):
+            raise ValueError("TF-IDF matrix row count does not match active catalog.")
     else:
         tfidf_vec = TfidfVectorizer(sublinear_tf=True, stop_words="english")
         tfidf_mat = tfidf_vec.fit_transform(lexical_docs) if lexical_docs else None
 
     dense_embs = None
-    if embed_path and os.path.exists(embed_path):
-        dense_embs = np.load(embed_path)
+    if embed_path:
+        embed_file = resolve_index_path(embed_path)
+        if not embed_file.is_file():
+            raise FileNotFoundError(f"Published dense index does not exist: {embed_file}")
+        manifest_path = embed_file.parent / "manifest.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Dense index manifest does not exist: {manifest_path}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("snapshot_id") != snap_id or manifest.get("repo_names") != repo_names:
+            raise ValueError("Dense index manifest does not match active catalog snapshot and row order.")
+        expected_model = os.getenv(
+            "EMBEDDING_MODEL_NAME",
+            "sentence-transformers/all-MiniLM-L6-v2",
+        )
+        if manifest.get("embedding_model") != expected_model:
+            raise ValueError("Dense index was built with a different embedding model.")
+        dense_embs = np.load(embed_file, allow_pickle=False)
+        if dense_embs.ndim != 2 or dense_embs.shape[0] != len(repos):
+            raise ValueError("Dense index dimensions do not match active catalog.")
+        if manifest.get("embedding_shape") != list(dense_embs.shape):
+            raise ValueError("Dense index dimensions do not match its manifest.")
 
     sem_vec = TfidfVectorizer(sublinear_tf=True, stop_words="english", ngram_range=(1, 2))
     sem_mat = sem_vec.fit_transform(semantic_docs) if semantic_docs else None
@@ -105,11 +189,13 @@ def ensure_snapshot_indexes_loaded(snapshot_row: dict, repos: list):
         "semantic_vectorizer": sem_vec,
         "semantic_matrix": sem_mat,
         "dense_embeddings": dense_embs,
+        "tfidf_index_path": tfidf_path,
+        "embed_index_path": embed_path,
     })
 
 
 def score_repositories_for_query(repos: list, query_text: str) -> dict:
-    """Computes TF-IDF lexical cosine and Semantic cosine scores in <15ms."""
+    """Computes lexical and semantic cosine scores from the loaded snapshot indexes."""
     if not repos or not query_text.strip():
         return {}
 
@@ -121,14 +207,24 @@ def score_repositories_for_query(repos: list, query_text: str) -> dict:
     q_lex = tfidf_vec.transform([query_text])
     lex_sims = cosine_similarity(q_lex, tfidf_mat).flatten()
 
-    q_sem = sem_vec.transform([query_text])
-    sem_sims = cosine_similarity(q_sem, sem_mat).flatten()
+    dense_embs = INDEX_CACHE["dense_embeddings"]
+    if dense_embs is not None:
+        query_embedding = get_embedding_model().encode(
+            [query_text],
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )[0]
+        sem_sims = np.matmul(dense_embs, query_embedding)
+    else:
+        q_sem = sem_vec.transform([query_text])
+        sem_sims = cosine_similarity(q_sem, sem_mat).flatten()
 
     scores = {}
     for idx, repo in enumerate(repos):
         scores[repo["repo_name"]] = {
             "tfidf_cosine": round(float(lex_sims[idx]), 3),
-            "semantic_cosine": round(float(min(0.98, sem_sims[idx] * 1.25)), 3),
+            "semantic_cosine": round(float(sem_sims[idx]), 3),
         }
     return scores
 
@@ -189,7 +285,7 @@ def get_dashboard(
             """
             SELECT * FROM repositories_gold
             WHERE snapshot_id = %s
-            ORDER BY momentum_z_score DESC;
+            ORDER BY momentum_z_score DESC, repo_name ASC;
             """,
             (snap["snapshot_id"],),
         )

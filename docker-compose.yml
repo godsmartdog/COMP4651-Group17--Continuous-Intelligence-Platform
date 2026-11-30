@@ -35,6 +35,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gitpulse_dev_pw}
       POSTGRES_DB: ${POSTGRES_DB:-gitpulse_catalog}
       PORT: 8000
+      DATA_LAKEHOUSE_DIR: /app/data_lakehouse
+      EMBEDDING_MODEL_PATH: /app/data_lakehouse/models/all-MiniLM-L6-v2
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
     ports:
       - "8000:8000"
     volumes:
@@ -57,9 +60,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gitpulse_dev_pw}
       POSTGRES_DB: ${POSTGRES_DB:-gitpulse_catalog}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      DATA_LAKEHOUSE_DIR: /app/data_lakehouse
+      EMBEDDING_MODEL_PATH: /app/data_lakehouse/models/all-MiniLM-L6-v2
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
     volumes:
       - ./4_spark_pipeline:/workspace/4_spark_pipeline
-      - ./data_lakehouse:/workspace/data_lakehouse
+      - ./data_lakehouse:/app/data_lakehouse
       - ./1_frontend/js:/workspace/frontend_snapshot
 
 volumes:

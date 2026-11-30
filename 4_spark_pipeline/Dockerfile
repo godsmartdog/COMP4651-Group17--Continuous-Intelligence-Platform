@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 # Install Java 17 (required by PySpark) and curl for downloading Postgres JDBC jar
 RUN apt-get update && \

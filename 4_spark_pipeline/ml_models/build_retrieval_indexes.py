@@ -8,10 +8,11 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-import psycopg2
-from psycopg2.extras import RealDictCursor
+import pyarrow.parquet as pq
 from sentence_transformers import SentenceTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
+
+from catalog.database import get_db_conn
 
 
 MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
@@ -22,23 +23,6 @@ MODEL_DIR = Path(os.getenv(
     DATA_LAKEHOUSE_DIR / "models" / "all-MiniLM-L6-v2",
 )).resolve()
 MODEL_INFO_PATH = MODEL_DIR / "model-info.json"
-
-
-def get_db_conn():
-    database_url = os.getenv("DATABASE_URL", "").strip()
-    if database_url:
-        if database_url.startswith("postgres://"):
-            database_url = database_url.replace("postgres://", "postgresql://", 1)
-        return psycopg2.connect(database_url, cursor_factory=RealDictCursor)
-
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "localhost"),
-        port=int(os.getenv("POSTGRES_PORT", "5432")),
-        dbname=os.getenv("POSTGRES_DB", "gitpulse_catalog"),
-        user=os.getenv("POSTGRES_USER", "gitpulse"),
-        password=os.getenv("POSTGRES_PASSWORD", "gitpulse_dev_pw"),
-        cursor_factory=RealDictCursor,
-    )
 
 
 def build_repository_documents(repos):
@@ -84,6 +68,10 @@ def get_active_catalog(conn):
             f"Cannot build retrieval indexes: snapshot {snapshot['snapshot_id']} has no repositories."
         )
     return snapshot["snapshot_id"], repos
+
+
+def load_gold_parquet(path: Path | str):
+    return pq.read_table(path).to_pylist()
 
 
 def load_and_persist_embedding_model():

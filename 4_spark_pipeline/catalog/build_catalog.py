@@ -115,15 +115,19 @@ class _ArchiveHour:
 
 
 def prepare_spark_env() -> Path:
-    """Require a JDK and Hadoop home, and point Spark at this interpreter."""
+    """Resolve the JDK and PySpark bundle, then point Spark at this interpreter."""
     java = os.environ.get("JAVA_HOME", "").strip()
     hadoop = os.environ.get("HADOOP_HOME", "").strip()
-    if not java and not hadoop:
-        raise SparkEnvironmentError("JAVA_HOME and HADOOP_HOME are not set")
     if not java:
-        raise SparkEnvironmentError("JAVA_HOME is not set")
+        java_bin = shutil.which("java")
+        if java_bin:
+            java = str(Path(java_bin).resolve().parent.parent)
     if not hadoop:
-        raise SparkEnvironmentError("HADOOP_HOME is not set")
+        import pyspark
+
+        hadoop = str(Path(pyspark.__file__).resolve().parent)
+    if not java:
+        raise SparkEnvironmentError("JAVA_HOME is not set and java was not found on PATH")
     java_home = Path(java)
     hadoop_home = Path(hadoop)
     if not (java_home / "bin").is_dir():
@@ -235,9 +239,10 @@ def publish_frames(
     _delete_snapshot(lake, snapshot_id, partial=False)
     partial = _snapshot_paths(lake, snapshot_id, partial=True)
     silver = _dedup(events)
-    gold = _resolve_gold(
+    gold_base = _resolve_gold(
         spark, silver, metadata, snapshot_id, lake, affected, metadata_changed
     )
+    gold = _with_serving_metrics(silver, gold_base)
     _write_parquet(silver, partial["events"])
     _write_parquet(quarantine, partial["quarantine"])
     _write_parquet(gold, partial["repositories"])
@@ -559,7 +564,7 @@ def _resolve_gold(
             previous_path = candidate
     if previous_path is None:
         return _gold(spark, silver, metadata, snapshot_id, as_of=as_of)
-    previous = spark.read.parquet(str(previous_path))
+    previous = spark.read.parquet(str(previous_path)).select(*GOLD_COLUMNS)
     previous_as_of = previous.agg(F.max("as_of").alias("as_of")).collect()[0]["as_of"]
     if previous_as_of != as_of:
         return _gold(spark, silver, metadata, snapshot_id, as_of=as_of)
@@ -634,6 +639,112 @@ def _gold(
     return joined.select(*[values[name].alias(name) for name in GOLD_COLUMNS])
 
 
+def _with_serving_metrics(silver: DataFrame, gold: DataFrame) -> DataFrame:
+    """Add the deterministic fields required by the online catalog API."""
+    as_of = silver.agg(F.max("event_time").alias("as_of")).collect()[0]["as_of"]
+    if as_of is None:
+        return (
+            gold.withColumn("is_newly_created", F.lit(False))
+            .withColumn("baseline_avg_7d", F.lit(0.0))
+            .withColumn("momentum_z_score", F.lit(0.0))
+            .withColumn("ml_cluster", F.lit("Steady"))
+            .withColumn("hourly_history", F.array().cast(ArrayType(LongType())))
+        )
+
+    anchor = F.to_timestamp(F.lit(as_of), _TS_FORMAT)
+    created = F.to_timestamp(F.col("repo_created_at"))
+    enriched = (
+        gold.withColumn(
+            "is_newly_created",
+            F.coalesce(
+                (created >= anchor - F.expr("INTERVAL 30 DAYS")) & (created <= anchor),
+                F.lit(False),
+            ),
+        )
+        .withColumn(
+            "baseline_avg_7d",
+            F.col("window_7d_watch_count").cast("double") / F.lit(7.0),
+        )
+        .withColumn(
+            "_activity_24h",
+            F.col("window_24h_watch_count")
+            + F.col("window_24h_fork_count")
+            + F.col("window_24h_push_count")
+            + F.col("window_24h_issues_count")
+            + F.col("window_24h_pull_request_count"),
+        )
+    )
+    score_window = Window.partitionBy("snapshot_id")
+    enriched = (
+        enriched.withColumn("_activity_mean", F.avg("_activity_24h").over(score_window))
+        .withColumn("_activity_stddev", F.stddev_pop("_activity_24h").over(score_window))
+        .withColumn(
+            "momentum_z_score",
+            F.when(
+                F.col("_activity_stddev").isNull() | (F.col("_activity_stddev") == 0),
+                F.lit(0.0),
+            ).otherwise(
+                (F.col("_activity_24h") - F.col("_activity_mean")) / F.col("_activity_stddev")
+            ),
+        )
+        .withColumn(
+            "ml_cluster",
+            F.when(F.col("is_newly_created"), F.lit("Newly Created"))
+            .when(F.col("momentum_z_score") >= 3, F.lit("Viral Breakout"))
+            .when(F.col("momentum_z_score") >= 1, F.lit("High Momentum"))
+            .otherwise(F.lit("Steady")),
+        )
+    )
+
+    event_time = F.to_timestamp(F.col("event_time"), _TS_FORMAT)
+    anchor_hour = F.date_trunc("hour", anchor)
+    hourly = (
+        silver.where(
+            (F.col("event_type") == "WatchEvent")
+            & (event_time <= anchor)
+        )
+        .withColumn("_event_hour", F.date_trunc("hour", event_time))
+        .withColumn(
+            "_hours_ago",
+            F.floor(
+                (F.unix_timestamp(anchor_hour) - F.unix_timestamp(F.col("_event_hour")))
+                / F.lit(3600)
+            ).cast("int"),
+        )
+        .where(F.col("_hours_ago").between(0, 167))
+        .groupBy("repo_id", "_hours_ago")
+        .agg(F.count(F.lit(1)).cast("long").alias("_hour_count"))
+        .groupBy("repo_id")
+        .agg(
+            F.map_from_entries(
+                F.collect_list(F.struct("_hours_ago", "_hour_count"))
+            ).alias("_history_by_age")
+        )
+        .select(
+            "repo_id",
+            F.transform(
+                F.sequence(F.lit(167), F.lit(0), F.lit(-1)),
+                lambda age: F.coalesce(
+                    F.element_at("_history_by_age", age),
+                    F.lit(0).cast("long"),
+                ),
+            ).alias("hourly_history"),
+        )
+    )
+    return (
+        enriched.join(hourly, "repo_id", "left")
+        .withColumn(
+            "hourly_history",
+            F.coalesce(
+                F.col("hourly_history"),
+                F.array_repeat(F.lit(0).cast("long"), 168),
+            ),
+        )
+        .drop("_activity_24h", "_activity_mean", "_activity_stddev")
+        .orderBy(F.col("momentum_z_score").desc(), F.col("full_name").asc())
+    )
+
+
 def _with_windows(silver: DataFrame, as_of: str) -> DataFrame:
     # as_of is the latest silver event_time. A window includes event_time >= as_of
     # minus the span and event_time <= as_of, compared as timestamps.
@@ -681,17 +792,40 @@ def _validate(spark: SparkSession, partial: dict[str, Path], snapshot_id: str) -
         for column, _event_type in ACTIVITY
     )
     window_counts_match = _windows_match(silver, gold, silver_rows)
+    required_serving_columns = {
+        "is_newly_created",
+        "baseline_avg_7d",
+        "momentum_z_score",
+        "ml_cluster",
+        "hourly_history",
+    }
+    serving_columns_present = required_serving_columns.issubset(set(gold.columns))
+    serving_values_present = (
+        gold.where(
+            F.col("is_newly_created").isNull()
+            | F.col("baseline_avg_7d").isNull()
+            | F.col("momentum_z_score").isNull()
+            | F.col("ml_cluster").isNull()
+            | F.col("hourly_history").isNull()
+        ).count()
+        == 0
+        if serving_columns_present and gold_rows
+        else serving_columns_present
+    )
     return {
         "snapshot_id": snapshot_id,
         "silver_rows": int(silver_rows),
         "gold_rows": int(gold_rows),
         "quarantine_rows": int(quarantine_rows),
         "checks": {
+            "nonempty_catalog": silver_rows > 0 and gold_rows > 0,
             "unique_events": bool(unique_events),
             "unique_repos": bool(unique_repos),
             "event_counts_match": bool(event_counts_match),
             "typed_counts_match": bool(typed_counts_match),
             "window_counts_match": bool(window_counts_match),
+            "serving_columns_present": bool(serving_columns_present),
+            "serving_values_present": bool(serving_values_present),
         },
     }
 

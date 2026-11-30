@@ -1,12 +1,15 @@
 FROM python:3.11-slim-bookworm
 
+ARG TARGETARCH
+
 # Install Java 17 (required by PySpark) and curl for downloading Postgres JDBC jar
 RUN apt-get update && \
     apt-get install -y --no-install-recommends openjdk-17-jre-headless curl procps && \
     rm -rf /var/lib/apt/lists/*
 
-ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-${TARGETARCH} \
     PYSPARK_PYTHON=python3 \
+    PYTHONPATH=/workspace/4_spark_pipeline/ingestion:/workspace/4_spark_pipeline \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 

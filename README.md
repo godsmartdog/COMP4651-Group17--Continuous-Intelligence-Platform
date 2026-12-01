@@ -1,5 +1,36 @@
 # GitPulse
 
+## Local user-state API
+
+The backend exposes a full user-state read/write contract for profile
+preferences, onboarding completion, saved and hidden repositories, and peer
+study ratings. The browser UI is not yet wired to these endpoints; it still
+uses `localStorage` until its API-client integration is completed.
+
+Start the local database and API with:
+
+```bash
+docker compose up -d postgres backend
+```
+
+For an existing PostgreSQL volume, apply the additive schema migration once:
+
+```bash
+docker compose exec -T postgres psql -U gitpulse -d gitpulse_catalog \
+  -f /docker-entrypoint-initdb.d/002_user_state_columns.sql
+```
+
+The API provides `GET /api/users/state?username=<demo-user>` to hydrate state
+and `PUT /api/users/state` to replace it atomically. The JSON body uses
+`username`, `avatar_url`, `role_title`, `selected_tags`, `signal_goals`,
+`workflow_query`, `onboarding_completed`, `watchlist`, `hidden_repos`, and
+`study_ratings` (keyed by repository name, with `relevance` from 0–2 and a
+`novel` boolean). An empty list or map clears that part of the user's state.
+
+Usernames are demo identifiers, not authenticated identities. Do not expose
+this username-keyed write API as a production multi-user service without
+adding real authentication and authorization.
+
 ## Build offline retrieval indexes
 
 The index builder reads the active `catalog_snapshots` row and its

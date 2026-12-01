@@ -5,14 +5,14 @@ import pickle
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
@@ -236,10 +236,28 @@ class UserSyncPayload(BaseModel):
     username: str
     avatar_url: Optional[str] = ""
     role_title: Optional[str] = "Developer"
-    selected_tags: List[str] = []
-    signal_goals: List[str] = []
+    selected_tags: List[str] = Field(default_factory=list)
+    signal_goals: List[str] = Field(default_factory=list)
     workflow_query: Optional[str] = ""
-    watchlist: List[str] = []
+    watchlist: List[str] = Field(default_factory=list)
+
+
+class StudyRatingPayload(BaseModel):
+    relevance: Optional[int] = Field(default=None, ge=0, le=2)
+    novel: bool = True
+
+
+class UserStatePayload(BaseModel):
+    username: str
+    avatar_url: Optional[str] = ""
+    role_title: Optional[str] = "Developer"
+    selected_tags: List[str] = Field(default_factory=list)
+    signal_goals: List[str] = Field(default_factory=list)
+    workflow_query: Optional[str] = ""
+    onboarding_completed: bool = False
+    watchlist: List[str] = Field(default_factory=list)
+    hidden_repos: List[str] = Field(default_factory=list)
+    study_ratings: Dict[str, StudyRatingPayload] = Field(default_factory=dict)
 
 
 class FeedbackPayload(BaseModel):
@@ -385,6 +403,140 @@ def get_dashboard(
     }
 
 
+@app.get("/api/users/state")
+def get_user_state(username: str = Query(..., min_length=1, max_length=128)):
+    uname = username.strip().lower()
+    if not uname:
+        raise HTTPException(status_code=422, detail="username must not be blank.")
+
+    with get_db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                p.avatar_url, p.role_title, p.selected_tags, p.signal_goals,
+                p.workflow_query, p.onboarding_completed,
+                f.repo_name, f.is_saved, f.is_hidden, f.relevance_score,
+                f.is_unfamiliar, f.study_rated
+            FROM user_profiles AS p
+            LEFT JOIN user_feedback AS f ON f.username = p.username
+            WHERE p.username = %s
+            ORDER BY f.repo_name;
+            """,
+            (uname,),
+        )
+        rows = cur.fetchall()
+
+    profile_row = rows[0] if rows else None
+    feedback_rows = [row for row in rows if row["repo_name"] is not None]
+    study_ratings = {
+        row["repo_name"]: {
+            "relevance": row["relevance_score"],
+            "novel": bool(row["is_unfamiliar"]),
+        }
+        for row in feedback_rows
+        if row["study_rated"]
+    }
+
+    return {
+        "username": uname,
+        "profile": (
+            {
+                "avatar_url": profile_row["avatar_url"] or "",
+                "role_title": profile_row["role_title"] or "Developer",
+                "selected_tags": profile_row["selected_tags"] or [],
+                "signal_goals": profile_row["signal_goals"] or [],
+                "workflow_query": profile_row["workflow_query"] or "",
+                "onboarding_completed": bool(profile_row["onboarding_completed"]),
+            }
+            if profile_row
+            else None
+        ),
+        "watchlist": [row["repo_name"] for row in feedback_rows if row["is_saved"]],
+        "hidden_repos": [row["repo_name"] for row in feedback_rows if row["is_hidden"]],
+        "study_ratings": study_ratings,
+    }
+
+
+@app.put("/api/users/state")
+def sync_user_state(payload: UserStatePayload):
+    uname = payload.username.strip().lower()
+    if not uname:
+        raise HTTPException(status_code=422, detail="username must not be blank.")
+
+    watchlist = {repo.strip() for repo in payload.watchlist}
+    hidden_repos = {repo.strip() for repo in payload.hidden_repos}
+    study_ratings = {repo.strip(): rating for repo, rating in payload.study_ratings.items()}
+    if "" in watchlist or "" in hidden_repos or "" in study_ratings:
+        raise HTTPException(status_code=422, detail="Repository names must not be blank.")
+
+    feedback_repos = watchlist | hidden_repos | set(study_ratings)
+    with get_db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO user_profiles (
+                username, avatar_url, role_title, selected_tags, signal_goals,
+                workflow_query, onboarding_completed, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (username) DO UPDATE SET
+                avatar_url = EXCLUDED.avatar_url,
+                role_title = EXCLUDED.role_title,
+                selected_tags = EXCLUDED.selected_tags,
+                signal_goals = EXCLUDED.signal_goals,
+                workflow_query = EXCLUDED.workflow_query,
+                onboarding_completed = EXCLUDED.onboarding_completed,
+                updated_at = CURRENT_TIMESTAMP;
+            """,
+            (
+                uname,
+                payload.avatar_url,
+                payload.role_title,
+                payload.selected_tags,
+                payload.signal_goals,
+                payload.workflow_query or "",
+                payload.onboarding_completed,
+            ),
+        )
+        cur.execute(
+            """
+            UPDATE user_feedback
+            SET is_saved = FALSE, is_hidden = FALSE, relevance_score = NULL,
+                is_unfamiliar = TRUE, study_rated = FALSE, updated_at = CURRENT_TIMESTAMP
+            WHERE username = %s;
+            """,
+            (uname,),
+        )
+        for repo_name in sorted(feedback_repos):
+            rating = study_ratings.get(repo_name)
+            cur.execute(
+                """
+                INSERT INTO user_feedback (
+                    username, repo_name, is_saved, is_hidden, relevance_score,
+                    is_unfamiliar, study_rated, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (username, repo_name) DO UPDATE SET
+                    is_saved = EXCLUDED.is_saved,
+                    is_hidden = EXCLUDED.is_hidden,
+                    relevance_score = EXCLUDED.relevance_score,
+                    is_unfamiliar = EXCLUDED.is_unfamiliar,
+                    study_rated = EXCLUDED.study_rated,
+                    updated_at = CURRENT_TIMESTAMP;
+                """,
+                (
+                    uname,
+                    repo_name,
+                    repo_name in watchlist,
+                    repo_name in hidden_repos,
+                    rating.relevance if rating else None,
+                    rating.novel if rating else True,
+                    rating is not None,
+                ),
+            )
+        conn.commit()
+    return {"status": "synced", "username": uname}
+
+
 @app.post("/api/users/sync-footprint")
 def sync_user_profile(payload: UserSyncPayload):
     uname = payload.username.strip().lower()
@@ -420,6 +572,7 @@ def record_feedback(payload: FeedbackPayload):
     uname = payload.username.strip().lower()
     if payload.relevance_score is not None and payload.relevance_score not in (0, 1, 2):
         raise HTTPException(status_code=400, detail="relevance_score must be 0, 1, or 2.")
+    has_study_rating = payload.relevance_score is not None or payload.is_unfamiliar is not None
 
     with get_db_conn() as conn, conn.cursor() as cur:
         # Ensure user exists before foreign-key feedback insert
@@ -430,21 +583,22 @@ def record_feedback(payload: FeedbackPayload):
         cur.execute(
             """
             INSERT INTO user_feedback (
-                username, repo_name, is_saved, is_hidden, relevance_score, is_unfamiliar, generating_model, updated_at
-            ) VALUES (%s, %s, COALESCE(%s, FALSE), COALESCE(%s, FALSE), %s, COALESCE(%s, TRUE), %s, CURRENT_TIMESTAMP)
+                username, repo_name, is_saved, is_hidden, relevance_score, is_unfamiliar, generating_model, study_rated, updated_at
+            ) VALUES (%s, %s, COALESCE(%s, FALSE), COALESCE(%s, FALSE), %s, COALESCE(%s, TRUE), %s, %s, CURRENT_TIMESTAMP)
             ON CONFLICT (username, repo_name) DO UPDATE SET
                 is_saved = COALESCE(%s, user_feedback.is_saved),
                 is_hidden = COALESCE(%s, user_feedback.is_hidden),
                 relevance_score = COALESCE(%s, user_feedback.relevance_score),
                 is_unfamiliar = COALESCE(%s, user_feedback.is_unfamiliar),
                 generating_model = COALESCE(%s, user_feedback.generating_model),
+                study_rated = user_feedback.study_rated OR %s,
                 updated_at = CURRENT_TIMESTAMP;
             """,
             (
                 uname, payload.repo_name, payload.is_saved, payload.is_hidden,
-                payload.relevance_score, payload.is_unfamiliar, payload.generating_model,
+                payload.relevance_score, payload.is_unfamiliar, payload.generating_model, has_study_rating,
                 payload.is_saved, payload.is_hidden, payload.relevance_score,
-                payload.is_unfamiliar, payload.generating_model,
+                payload.is_unfamiliar, payload.generating_model, has_study_rating,
             ),
         )
         conn.commit()

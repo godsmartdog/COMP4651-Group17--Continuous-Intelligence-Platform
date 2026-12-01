@@ -65,6 +65,16 @@ function tokenize(text) {
 function computeLexicalAndSemanticScores(repo) {
   const queryText = (activeUser.workflow_query || "").trim();
   const userTags = activeUser.selected_tags || [];
+  if (
+    queryText &&
+    Number.isFinite(repo.server_tfidf_cosine) &&
+    Number.isFinite(repo.server_semantic_cosine)
+  ) {
+    return {
+      tfidf: repo.server_tfidf_cosine,
+      semantic: repo.server_semantic_cosine
+    };
+  }
   const queryTokens = tokenize(queryText);
 
   // Document surface text ONLY (Name + Description + Topics) -> Used by TF-IDF
@@ -235,7 +245,7 @@ function injectSharedModals() {
           </div>
           <h2 class="auth-card-title" style="margin-top:0.3rem;">Set your topics, languages &amp; workflow goals</h2>
           <p class="auth-card-subtitle" style="margin-top:0.3rem;">
-            We combine your selected domain tags with your free-form workflow description to retrieve newly created and unseen repositories via TF-IDF and Sentence Transformer embeddings.
+            We combine your selected domain tags with your free-form workflow description to retrieve newly created and unseen repositories using the active lexical and semantic retrieval modes.
           </p>
         </div>
 
@@ -289,7 +299,7 @@ function injectSharedModals() {
 
           <div class="inspector-metrics-grid">
             <div class="inspector-stat-box" style="border-color:#c7d2fe; background:#eef2ff;">
-              <div class="inspector-stat-label" style="color:#4338ca;">Sentence Transformer Cosine</div>
+              <div id="semantic-score-label" class="inspector-stat-label" style="color:#4338ca;">Sentence Transformer Cosine</div>
               <div id="modal-sem-score" class="inspector-stat-val tabular-nums" style="color:#4f46e5;">--</div>
             </div>
             <div class="inspector-stat-box">
@@ -382,7 +392,7 @@ function toggleTempGoal(id) {
   renderOnboardingOptions();
 }
 
-function saveOnboardingChoices() {
+async function saveOnboardingChoices() {
   const tags = tempSelectedTags.size > 0 ? Array.from(tempSelectedTags) : ["quant-finance", "python"];
   const goals = tempSelectedGoals.size > 0 ? Array.from(tempSelectedGoals) : ["newly-created", "semantic"];
   const wf = (document.getElementById("onboard-workflow-input")?.value || "").trim();
@@ -395,10 +405,13 @@ function saveOnboardingChoices() {
   document.getElementById("onboarding-modal")?.classList.add("hidden");
   renderSharedHorizontalNavbar();
   renderHorizontalTagStrip();
-  if (CURRENT_PAGE !== "benchmarks") renderPageTable();
+  if (CURRENT_PAGE !== "benchmarks") {
+    await reloadDashboardForQuery();
+    renderPageTable();
+  }
 }
 
-function skipOnboardingDefault() {
+async function skipOnboardingDefault() {
   const defaultQuery = "Python tools for backtesting trading strategies";
   activeUser = completeUserOnboarding(["quant-finance", "ai-llm", "python"], ["newly-created", "semantic"], defaultQuery);
   const pageWfInput = document.getElementById("workflow-query-input");
@@ -407,25 +420,35 @@ function skipOnboardingDefault() {
   document.getElementById("onboarding-modal")?.classList.add("hidden");
   renderSharedHorizontalNavbar();
   renderHorizontalTagStrip();
-  if (CURRENT_PAGE !== "benchmarks") renderPageTable();
+  if (CURRENT_PAGE !== "benchmarks") {
+    await reloadDashboardForQuery();
+    renderPageTable();
+  }
 }
 
 // ============================================================================
 // 4. WORKFLOW QUERY, HIDE REPO & BLIND PEER STUDY CONTROLS
 // ============================================================================
-function applyWorkflowQuery() {
+async function reloadDashboardForQuery() {
+  globalDashboardData = await loadDashboardData(activeUser.username, activeUser.workflow_query || "");
+  mergeWatchlistIntoRepos(globalDashboardData);
+}
+
+async function applyWorkflowQuery() {
   const input = document.getElementById("workflow-query-input");
   if (!input) return;
   activeUser = updateUserWorkflowQuery(input.value.trim());
+  await reloadDashboardForQuery();
   renderPageTable();
 }
 
-function setPresetPrompt(promptText) {
+async function setPresetPrompt(promptText) {
   const input = document.getElementById("workflow-query-input");
   if (input) input.value = promptText;
   activeUser = updateUserWorkflowQuery(promptText);
   activeChannelFilter = "ALL";
   renderHorizontalTagStrip();
+  await reloadDashboardForQuery();
   renderPageTable();
 }
 
@@ -896,6 +919,8 @@ function renderBenchmarksPage(data) {
   document.getElementById("kpi-speedup").textContent = `${data.kpis.speedup_factor} faster vs. full recompute`;
   document.getElementById("kpi-compression").textContent = data.kpis.parquet_compression_saved || "78.2%";
   document.getElementById("last-updated").textContent = `Snapshot ${data.kpis.snapshot_version || "v2026.11"} · ${data.kpis.last_batch_hour}`;
+  const demoNotice = document.getElementById("demo-notice");
+  if (demoNotice && data.demo_mode) demoNotice.classList.remove("hidden");
 
   const costBody = document.getElementById("cost-accounting-body");
   if (costBody && data.model_cost_accounting) {
@@ -969,7 +994,7 @@ function renderBenchmarksPage(data) {
 window.addEventListener("DOMContentLoaded", async () => {
   if (!activeUser) return;
 
-  globalDashboardData = await loadDashboardData(activeUser.username);
+  globalDashboardData = await loadDashboardData(activeUser.username, activeUser.workflow_query || "");
   mergeWatchlistIntoRepos(globalDashboardData);
 
   renderSharedHorizontalNavbar();

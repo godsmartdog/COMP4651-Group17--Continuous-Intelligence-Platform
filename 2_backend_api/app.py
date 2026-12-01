@@ -16,6 +16,19 @@ from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+
+def _env_enabled(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _cors_origins() -> list[str]:
+    configured = os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5500,http://127.0.0.1:5500",
+    )
+    return [origin.strip() for origin in configured.split(",") if origin.strip()]
+
+
 app = FastAPI(
     title="GitPulse Online Recommendation Service",
     description="COMP4651 Group 17 — Serves published Gold catalog snapshots & records user feedback.",
@@ -24,8 +37,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins(),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -47,6 +60,31 @@ def get_db_conn():
         password=os.getenv("POSTGRES_PASSWORD", "gitpulse_dev_pw"),
         cursor_factory=RealDictCursor,
     )
+
+
+def ensure_demo_user_state_enabled() -> None:
+    if _env_enabled("READ_ONLY_DEMO"):
+        raise HTTPException(status_code=403, detail="User state and feedback are disabled on this read-only demo.")
+
+
+def build_event_distribution(repos: list[dict]) -> dict:
+    labels_and_fields = (
+        ("PushEvent (Observed Commits)", "pushes_24h"),
+        ("WatchEvent (Observed Stars)", "stars_24h"),
+        ("PullRequestEvent", "prs_24h"),
+        ("IssuesEvent", "issues_24h"),
+        ("ForkEvent", "forks_24h"),
+    )
+    totals = [
+        sum(int(repo.get(field) or 0) for repo in repos)
+        for _, field in labels_and_fields
+    ]
+    overall = sum(totals)
+    shares = [round(total * 100 / overall, 1) if overall else 0 for total in totals]
+    return {
+        "labels": [label for label, _ in labels_and_fields],
+        "shares": shares,
+    }
 
 
 
@@ -276,11 +314,29 @@ class FeedbackPayload(BaseModel):
 @app.get("/api/health")
 def health_check():
     with get_db_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT snapshot_id, published_at, repos_indexed FROM catalog_snapshots WHERE is_active = TRUE LIMIT 1;")
+        cur.execute(
+            """
+            SELECT s.snapshot_id, s.published_at, s.repos_indexed,
+                   COUNT(r.repo_name)::BIGINT AS actual_repos
+            FROM catalog_snapshots AS s
+            LEFT JOIN repositories_gold AS r ON r.snapshot_id = s.snapshot_id
+            WHERE s.is_active = TRUE
+            GROUP BY s.snapshot_id, s.published_at, s.repos_indexed
+            LIMIT 1;
+            """
+        )
         snap = cur.fetchone()
+    if not snap:
+        raise HTTPException(status_code=503, detail="No active catalog snapshot is available.")
+    if int(snap["repos_indexed"]) != int(snap["actual_repos"]):
+        raise HTTPException(
+            status_code=503,
+            detail="Active snapshot repository count does not match the catalog rows.",
+        )
     return {
         "status": "ok",
-        "active_snapshot": snap["snapshot_id"] if snap else None,
+        "active_snapshot": snap["snapshot_id"],
+        "repos_indexed": int(snap["actual_repos"]),
         "cached_index_snapshot": INDEX_CACHE["snapshot_id"],
     }
 
@@ -384,27 +440,21 @@ def get_dashboard(
             }
             for c in cost_rows
         ],
-        "event_distribution": {
-            "labels": [
-                "PushEvent (Observed Commits)",
-                "WatchEvent (Observed Stars)",
-                "PullRequestEvent",
-                "IssuesEvent",
-                "ForkEvent",
-            ],
-            "shares": [52, 18, 14, 9, 7],
-        },
+        "event_distribution": build_event_distribution(repo_rows),
         "benchmarks": {
             "horizons": [b["horizon_label"] for b in bench_rows],
             "full_recompute_min": full_list,
             "incremental_pipeline_min": incr_list,
         },
+        "demo_mode": _env_enabled("DEMO_MODE"),
+        "retrieval_mode": "dense" if INDEX_CACHE["dense_embeddings"] is not None else "concept_tfidf",
         "emerging_repos": emerging_repos,
     }
 
 
 @app.get("/api/users/state")
 def get_user_state(username: str = Query(..., min_length=1, max_length=128)):
+    ensure_demo_user_state_enabled()
     uname = username.strip().lower()
     if not uname:
         raise HTTPException(status_code=422, detail="username must not be blank.")
@@ -459,6 +509,7 @@ def get_user_state(username: str = Query(..., min_length=1, max_length=128)):
 
 @app.put("/api/users/state")
 def sync_user_state(payload: UserStatePayload):
+    ensure_demo_user_state_enabled()
     uname = payload.username.strip().lower()
     if not uname:
         raise HTTPException(status_code=422, detail="username must not be blank.")
@@ -539,6 +590,7 @@ def sync_user_state(payload: UserStatePayload):
 
 @app.post("/api/users/sync-footprint")
 def sync_user_profile(payload: UserSyncPayload):
+    ensure_demo_user_state_enabled()
     uname = payload.username.strip().lower()
     with get_db_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -569,6 +621,7 @@ def sync_user_profile(payload: UserSyncPayload):
 
 @app.post("/api/feedback")
 def record_feedback(payload: FeedbackPayload):
+    ensure_demo_user_state_enabled()
     uname = payload.username.strip().lower()
     if payload.relevance_score is not None and payload.relevance_score not in (0, 1, 2):
         raise HTTPException(status_code=400, detail="relevance_score must be 0, 1, or 2.")

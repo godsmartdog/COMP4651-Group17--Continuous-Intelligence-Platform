@@ -7,4 +7,5 @@ data/
 data_lakehouse/
 .venv/
 web
+/render-dist/
 __pycache__/

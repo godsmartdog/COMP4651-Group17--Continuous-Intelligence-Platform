@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+.vscode/
+1_frontend/
+4_spark_pipeline/
+data_lakehouse/
+render-dist/
+.pytest_cache/
+**/__pycache__/
+**/*.py[cod]
+.venv/

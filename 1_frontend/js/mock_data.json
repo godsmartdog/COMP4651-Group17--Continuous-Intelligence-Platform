@@ -1,13 +1,13 @@
 {
   "kpis": {
-    "snapshot_version": "v2026.11.11-16",
-    "total_events_processed": "4,820,500",
-    "active_repos_tracked": "142,380",
-    "bot_traffic_filtered_pct": "16.4%",
-    "incremental_latency_min": "2.1m",
+    "snapshot_version": "render-demo-v1",
+    "total_events_processed": "9,609",
+    "active_repos_tracked": "8",
+    "bot_traffic_filtered_pct": "0.0%",
+    "incremental_latency_min": "0.0m",
     "speedup_factor": "65.5x",
     "parquet_compression_saved": "78.2%",
-    "last_batch_hour": "2026-11-11 16:00 UTC"
+    "last_batch_hour": "Demo seed catalog"
   },
   "model_cost_accounting": [
     {
@@ -33,7 +33,7 @@
   ],
   "event_distribution": {
     "labels": ["PushEvent (Observed Commits)", "WatchEvent (Observed Stars)", "PullRequestEvent", "IssuesEvent", "ForkEvent"],
-    "shares": [52, 18, 14, 9, 7]
+    "shares": [6.1, 78.1, 1.6, 2.4, 11.9]
   },
   "benchmarks": {
     "horizons": ["24h Catalog", "7d Catalog", "30d Catalog"],

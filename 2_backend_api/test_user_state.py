@@ -23,6 +23,9 @@ class FakeCursor:
     def fetchall(self):
         return self.many_rows.pop(0)
 
+    def fetchone(self):
+        return self.many_rows.pop(0)
+
 
 class FakeConnection:
     def __init__(self, cursor):
@@ -50,6 +53,43 @@ class UserStateApiTests(unittest.TestCase):
                 routes.setdefault(route.path, set()).update(route.methods)
         self.assertIn("GET", routes["/api/users/state"])
         self.assertIn("PUT", routes["/api/users/state"])
+
+    def test_read_only_demo_disables_user_state_api(self):
+        payload = app.UserStatePayload(username="demo")
+        with patch("app._env_enabled", return_value=True):
+            with self.assertRaises(app.HTTPException) as error:
+                app.sync_user_state(payload)
+        self.assertEqual(error.exception.status_code, 403)
+        with patch("app._env_enabled", return_value=True):
+            with self.assertRaises(app.HTTPException) as error:
+                app.get_user_state("demo")
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_health_rejects_snapshot_count_mismatch(self):
+        cursor = FakeCursor(many_rows=[{
+            "snapshot_id": "render-demo-v1",
+            "published_at": None,
+            "repos_indexed": 142380,
+            "actual_repos": 8,
+        }])
+        connection = FakeConnection(cursor)
+
+        with patch("app.get_db_conn", return_value=connection):
+            with self.assertRaises(app.HTTPException) as error:
+                app.health_check()
+
+        self.assertEqual(error.exception.status_code, 503)
+
+    def test_event_distribution_uses_catalog_activity_counts(self):
+        distribution = app.build_event_distribution([{
+            "pushes_24h": 4,
+            "stars_24h": 2,
+            "prs_24h": 2,
+            "issues_24h": 1,
+            "forks_24h": 1,
+        }])
+
+        self.assertEqual(distribution["shares"], [40.0, 20.0, 20.0, 10.0, 10.0])
 
     def test_sync_replaces_profile_and_full_feedback_state(self):
         cursor = FakeCursor()

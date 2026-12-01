@@ -20,8 +20,10 @@ services:
 
   backend:
     build:
-      context: ./2_backend_api
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: 2_backend_api/Dockerfile
+      args:
+        INSTALL_DENSE_RUNTIME: "true"
     container_name: gitpulse-backend
     restart: unless-stopped
     depends_on:
@@ -38,6 +40,10 @@ services:
       DATA_LAKEHOUSE_DIR: /app/data_lakehouse
       EMBEDDING_MODEL_PATH: /app/data_lakehouse/models/all-MiniLM-L6-v2
       EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      READ_ONLY_DEMO: ${READ_ONLY_DEMO:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5500,http://127.0.0.1:5500}
     ports:
       - "8000:8000"
     volumes:

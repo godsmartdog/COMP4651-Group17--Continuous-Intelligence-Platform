@@ -1,3 +1,4 @@
+-- Keep the core schema first in Docker's lexically ordered init directory.
 CREATE TABLE IF NOT EXISTS catalog_snapshots (
     snapshot_id VARCHAR(128) PRIMARY KEY,
     published_at TIMESTAMPTZ NOT NULL,

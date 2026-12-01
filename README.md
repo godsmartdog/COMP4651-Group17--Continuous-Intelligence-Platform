@@ -69,6 +69,34 @@ docker compose run --rm spark-pipeline \
 The API uses the saved dense embeddings for semantic query scores and keeps
 its existing TF-IDF semantic fallback when a snapshot has no dense index.
 
+## Deploy the small Render demo
+
+The Render Blueprint creates a Docker API, a static frontend, and PostgreSQL.
+Connect this repository to Render and deploy the Blueprint from the branch
+containing `render.yaml`. The static build publishes only the sign-in page and
+`1_frontend/`; it does not expose the rest of the repository.
+
+On startup, the API waits for PostgreSQL, applies the schema and migration,
+and seeds the dedicated `render-demo-v1` snapshot. The seed contains eight
+sample repositories; catalog counts and the activity distribution are derived
+from those rows. This demo uses the API's TF-IDF and concept-expanded TF-IDF
+fallbacks; it does not download or package the MiniLM model. Benchmark and
+model-quality figures are illustrative, not measurements from this small
+sample. User preferences remain in browser `localStorage`, and user-state and
+feedback endpoints are disabled on the Render demo.
+
+The frontend expects the API at
+`https://gitpulse-api.onrender.com`. If the Render service receives a different
+domain, update `CLOUD_API_URL` in `1_frontend/js/api.js` and the `CORS_ORIGINS`
+value in `render.yaml` to match. The deployment is demo-only: free Render
+PostgreSQL expires after 30 days.
+
+To explicitly seed a local Compose database with the matching sample, run
+`SEED_DEMO_DATA=true DEMO_MODE=true docker compose up -d postgres backend`.
+The seed script only resets the `render-demo-v1` rows. Do not set these flags
+for an existing local catalog unless you intend to switch its active snapshot
+to the demo catalog.
+
 ## Publish a Gold catalog snapshot
 
 The Spark pipeline writes validated versioned Parquet snapshots to the

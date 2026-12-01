@@ -3,7 +3,7 @@ services:
     name: gitpulse-api
     runtime: docker
     dockerfilePath: ./2_backend_api/Dockerfile
-    dockerContext: ./2_backend_api
+    dockerContext: .
     plan: free
     healthCheckPath: /api/health
     envVars:
@@ -11,6 +11,20 @@ services:
         fromDatabase:
           name: gitpulse-db
           property: connectionString
+      - key: SEED_DEMO_DATA
+        value: "true"
+      - key: DEMO_MODE
+        value: "true"
+      - key: READ_ONLY_DEMO
+        value: "true"
+      - key: CORS_ORIGINS
+        value: "https://gitpulse-frontend.onrender.com,https://godsmartdog.github.io"
+
+  - type: web
+    name: gitpulse-frontend
+    runtime: static
+    buildCommand: "rm -rf render-dist && mkdir -p render-dist && cp index.html render-dist/index.html && cp -R 1_frontend render-dist/1_frontend"
+    staticPublishPath: ./render-dist
 
 databases:
   - name: gitpulse-db

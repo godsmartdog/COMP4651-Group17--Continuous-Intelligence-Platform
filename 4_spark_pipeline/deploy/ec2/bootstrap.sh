@@ -72,7 +72,14 @@ fi
 /opt/gitpulse/venv/bin/pip install --upgrade pip
 /opt/gitpulse/venv/bin/pip install -r "$INSTALL_ROOT/4_spark_pipeline/requirements-cluster.txt"
 
-SPARK_HOME=$(/opt/gitpulse/venv/bin/python -c "import pathlib, pyspark; print(pathlib.Path(pyspark.__file__).resolve().parent)")
+SPARK_HOME=/opt/spark
+if [ ! -x "$SPARK_HOME/sbin/start-master.sh" ]; then
+  curl -fL "https://archive.apache.org/dist/spark/spark-3.5.7/spark-3.5.7-bin-hadoop3.tgz" -o /tmp/spark-3.5.7.tgz
+  tar -xzf /tmp/spark-3.5.7.tgz -C /opt
+  rm -rf "$SPARK_HOME"
+  mv /opt/spark-3.5.7-bin-hadoop3 "$SPARK_HOME"
+  rm -f /tmp/spark-3.5.7.tgz
+fi
 JAVA_BIN=$(readlink -f "$(command -v java)")
 JAVA_HOME=$(dirname "$(dirname "$JAVA_BIN")")
 PIPELINE="$INSTALL_ROOT/4_spark_pipeline"
@@ -101,7 +108,7 @@ EOF
 chmod 644 /etc/profile.d/gitpulse-spark.sh "$SPARK_HOME/conf/spark-env.sh"
 
 if [ "$OWNER" != "root" ] && id "$OWNER" >/dev/null 2>&1; then
-  chown -R "$OWNER" /opt/gitpulse /data/gitpulse
+  chown -R "$OWNER" /opt/gitpulse /opt/spark /data/gitpulse
 fi
 
 echo "GitPulse Spark is installed."

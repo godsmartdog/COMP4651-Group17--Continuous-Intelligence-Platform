@@ -1,14 +1,14 @@
 #!/bin/bash
 # Mount the same EFS path on every master and worker.
-# Usage: sudo bash mount-efs.sh fs-xxxx.efs.ap-east-1.amazonaws.com
+# Usage: sudo bash mount-efs.sh fs-0123456789abcdef0.efs.us-east-1.amazonaws.com
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Run as root: sudo bash $0 fs-....efs.<region>.amazonaws.com"
+  echo "Run as root: sudo bash $0 fs-0123456789abcdef0.efs.us-east-1.amazonaws.com"
   exit 1
 fi
 
-EFS_DNS=${1:?usage: sudo bash mount-efs.sh fs-xxxx.efs.<region>.amazonaws.com [/data/gitpulse]}
+EFS_DNS=${1:?usage: sudo bash mount-efs.sh fs-0123456789abcdef0.efs.us-east-1.amazonaws.com [/data/gitpulse]}
 MOUNT=${2:-/data/gitpulse}
 mkdir -p "$MOUNT"
 if mountpoint -q "$MOUNT"; then

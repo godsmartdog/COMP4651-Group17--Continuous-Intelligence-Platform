@@ -1,5 +1,6 @@
 #!/bin/bash
-# Install Java 17, Python 3.11, and PySpark on this EC2 instance.
+# Install Java 17, Python 3.10 or 3.11, and PySpark on this EC2 instance.
+# Ubuntu 22.04 has Python 3.10 and does not ship a python3.11 package.
 # Run on every master and worker: sudo bash bootstrap.sh
 set -euo pipefail
 
@@ -13,23 +14,49 @@ REPO_ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
 INSTALL_ROOT=/opt/gitpulse/src
 OWNER=${SUDO_USER:-root}
 
+apt_has_candidate() {
+  local candidate
+  candidate=$(apt-cache policy "$1" | awk '/Candidate:/ {print $2; exit}')
+  [ -n "$candidate" ] && [ "$candidate" != "(none)" ]
+}
+
+install_apt_python() {
+  # apt output stays on the terminal. Only the interpreter name goes to stdout.
+  if apt_has_candidate python3.11; then
+    apt-get install -y python3.11 python3.11-venv >&2
+    printf '%s\n' python3.11
+    return 0
+  fi
+  if apt_has_candidate python3.10; then
+    apt-get install -y python3.10 python3.10-venv >&2
+    printf '%s\n' python3.10
+    return 0
+  fi
+  apt-get install -y software-properties-common >&2
+  add-apt-repository -y ppa:deadsnakes/ppa >&2
+  apt-get update >&2
+  apt-get install -y python3.11 python3.11-venv >&2
+  printf '%s\n' python3.11
+}
+
 if command -v dnf >/dev/null 2>&1; then
   dnf install -y java-17-amazon-corretto-headless python3.11 rsync nfs-utils tar gzip curl
   dnf install -y python3.11-pip || true
   PYTHON=python3.11
 elif command -v apt-get >/dev/null 2>&1; then
   apt-get update
-  apt-get install -y openjdk-17-jre-headless python3.11 python3.11-venv rsync nfs-common tar gzip curl
-  PYTHON=python3.11
+  apt-get install -y openjdk-17-jre-headless rsync nfs-common tar gzip curl ca-certificates
+  PYTHON=$(install_apt_python)
 else
   echo "This script supports Amazon Linux (dnf) and Ubuntu (apt)."
   exit 1
 fi
 
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
-  echo "python3.11 is required."
+  echo "Python 3.10 or 3.11 is required. Found: ${PYTHON}"
   exit 1
 fi
+echo "Using $($PYTHON -c 'import sys; print(sys.version.split()[0])') at $(command -v "$PYTHON")"
 
 mkdir -p /opt/gitpulse
 if [ "$REPO_ROOT" != "$INSTALL_ROOT" ]; then

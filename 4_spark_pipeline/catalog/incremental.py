@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,26 +20,24 @@ from pyspark.sql import DataFrame, SparkSession
 from catalog.build_catalog import (
     _choose_metadata,
     _current_id,
-    _event_frame,
     _event_schema,
     _fingerprint_lines,
     _load_hours,
     _load_responses,
     _passing_checks,
-    _read_events,
-    _reject_frame,
     _reject_schema,
+    _release_frame,
     _remove_tree,
     _replace,
     _snapshot_id,
     prepare_spark_env,
     publish_current,
     publish_frames,
+    read_hour_frames,
     spark_session,
     _stop_spark,
 )
 import schemas
-from catalog.parse import CanonicalEvent
 
 
 def process_incremental(
@@ -73,10 +72,17 @@ def process_incremental(
         affected: set[int] = set()
         if spark is not None:
             for hour in changed:
-                events, rejected = _read_events(bronze, [hour])
                 affected |= _partition_repo_ids(spark, _hour_dir(lake, hour.archive_hour, "hour_events"))
-                affected |= {event.repo_id for event in events}
-                _store_hour(spark, lake, hour.archive_hour, events, rejected)
+                events, rejected = read_hour_frames(spark, bronze, [hour])
+                try:
+                    affected |= {
+                        int(row["repo_id"])
+                        for row in events.select("repo_id").distinct().collect()
+                    }
+                    _store_hour(spark, lake, hour.archive_hour, events, rejected)
+                finally:
+                    _release_frame(events)
+                    _release_frame(rejected)
             for archive_hour in removed:
                 affected |= _partition_repo_ids(spark, _hour_dir(lake, archive_hour, "hour_events"))
                 _remove_tree(_hour_dir(lake, archive_hour, "hour_events"))
@@ -114,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Incrementally publish the catalog from bronze hours.")
     parser.add_argument("--bronze-root", required=True)
     parser.add_argument("--lake-root", required=True)
-    parser.add_argument("--master", default="local[*]")
+    parser.add_argument("--master", default=os.environ.get("SPARK_MASTER", "local[*]"))
     return parser
 
 
@@ -141,11 +147,11 @@ def _store_hour(
     spark: SparkSession,
     lake: Path,
     archive_hour: str,
-    events: list[CanonicalEvent],
-    rejected: list,
+    events: DataFrame,
+    rejected: DataFrame,
 ) -> None:
-    _replace_frame(spark, _hour_dir(lake, archive_hour, "hour_events"), _event_frame(spark, events))
-    _replace_frame(spark, _hour_dir(lake, archive_hour, "hour_quarantine"), _reject_frame(spark, rejected))
+    _replace_frame(spark, _hour_dir(lake, archive_hour, "hour_events"), events)
+    _replace_frame(spark, _hour_dir(lake, archive_hour, "hour_quarantine"), rejected)
 
 
 def _replace_frame(spark: SparkSession, destination: Path, frame: DataFrame) -> None:

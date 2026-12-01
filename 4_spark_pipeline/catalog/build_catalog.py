@@ -22,7 +22,9 @@ from pathlib import Path
 
 import github_api
 import schemas
+from catalog.hour_parse import is_error_row, is_event_row, is_reject_row, parse_hour_spec, row_values
 from catalog.parse import EVENT_COLUMNS, REJECT_COLUMNS, RejectedEvent, parse_line
+from catalog.spark_runtime import ensure_worker_pythonpath, is_local_master, spark_runtime_config
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
@@ -138,39 +140,42 @@ def prepare_spark_env() -> Path:
         os.environ["PYSPARK_PYTHON"] = sys.executable
     if not os.environ.get("PYSPARK_DRIVER_PYTHON"):
         os.environ["PYSPARK_DRIVER_PYTHON"] = os.environ["PYSPARK_PYTHON"]
-    os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
+    os.environ["JAVA_HOME"] = str(java_home)
+    os.environ["HADOOP_HOME"] = str(hadoop_home)
     _prepend_path(str(java_home / "bin"), str(hadoop_home / "bin"))
     return hadoop_home
 
 
 def spark_session(master: str = "local[*]") -> SparkSession:
-    """Local session used by the CLI and the tests."""
+    """Session for local tests or an EC2 standalone master such as spark://10.0.1.10:7077."""
+    ensure_worker_pythonpath()
     hadoop_home = prepare_spark_env()
     hadoop_bin = str(hadoop_home / "bin")
     warehouse = Path(tempfile.gettempdir()) / "gitpulse-spark" / "warehouse"
     derby = Path(tempfile.gettempdir()) / "gitpulse-spark" / "derby"
     warehouse.mkdir(parents=True, exist_ok=True)
     derby.mkdir(parents=True, exist_ok=True)
+    if is_local_master(master):
+        os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
     active = SparkSession.getActiveSession()
     if active is not None:
         if active.sparkContext.master == master:
             return active
         _stop_spark()
+    runtime = spark_runtime_config(master, hadoop_bin=hadoop_bin)
+    if runtime.get("spark.eventLog.enabled") == "true":
+        Path(os.environ.get("SPARK_EVENT_LOG_DIR", "/tmp/gitpulse-spark-events")).mkdir(parents=True, exist_ok=True)
+    builder = SparkSession.builder.master(master).appName("gitpulse-catalog")
+    for key, value in runtime.items():
+        builder = builder.config(key, value)
     session = (
-        SparkSession.builder.master(master)
-        .appName("gitpulse-catalog")
-        .config("spark.driver.extraLibraryPath", hadoop_bin)
-        .config("spark.executor.extraLibraryPath", hadoop_bin)
-        .config("spark.driver.host", "127.0.0.1")
-        .config("spark.driver.bindAddress", "127.0.0.1")
-        .config("spark.ui.enabled", "false")
-        .config("spark.ui.showConsoleProgress", "false")
-        .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.sql.shuffle.partitions", "4")
-        .config("spark.sql.warehouse.dir", warehouse.resolve().as_posix())
+        builder.config("spark.sql.warehouse.dir", warehouse.resolve().as_posix())
         .config("spark.driver.extraJavaOptions", f"-Dderby.system.home={derby.resolve().as_posix()}")
         .getOrCreate()
     )
+    if not is_local_master(master) and not os.environ.get("SPARK_SHUFFLE_PARTITIONS", "").strip():
+        parallelism = max(4, session.sparkContext.defaultParallelism * 2)
+        session.conf.set("spark.sql.shuffle.partitions", str(parallelism))
     session.sparkContext.setLogLevel("ERROR")
     session._jsc.hadoopConfiguration().set("fs.file.impl.disable.cache", "true")
     return session
@@ -194,20 +199,24 @@ def build_catalog(
             publish_current(lake, snapshot_id, passing)
         return snapshot_id
 
-    events, rejected = _read_events(bronze, hours)
     metadata = _choose_metadata(responses)
     owned = spark is None
     if spark is None:
         spark = spark_session(master)
     try:
-        return publish_frames(
-            spark,
-            _event_frame(spark, events),
-            _reject_frame(spark, rejected),
-            metadata,
-            snapshot_id,
-            lake,
-        )
+        events, rejected = read_hour_frames(spark, bronze, hours)
+        try:
+            return publish_frames(
+                spark,
+                events,
+                rejected,
+                metadata,
+                snapshot_id,
+                lake,
+            )
+        finally:
+            _release_frame(events)
+            _release_frame(rejected)
     finally:
         if owned:
             _stop_spark()
@@ -278,6 +287,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--bronze-root", required=True)
     parser.add_argument("--lake-root", required=True)
+    parser.add_argument(
+        "--master",
+        default=os.environ.get("SPARK_MASTER", "local[*]"),
+        help="local[*] or a standalone URL such as spark://10.0.1.10:7077",
+    )
     return parser
 
 
@@ -289,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     try:
-        snapshot_id = build_catalog(args.bronze_root, args.lake_root)
+        snapshot_id = build_catalog(args.bronze_root, args.lake_root, master=args.master)
     except CatalogNotPublished as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -406,6 +420,49 @@ def _read_events(
         except (OSError, EOFError, zlib.error, gzip.BadGzipFile) as exc:
             raise CatalogNotPublished(f"cannot read archive {hour.path}: {exc}") from exc
     return events, rejected
+
+
+def read_hour_frames(
+    spark: SparkSession,
+    bronze: Path,
+    hours: list[_ArchiveHour],
+) -> tuple[DataFrame, DataFrame]:
+    """Parse hour files on the workers. One gzip stays one task because it does not split."""
+    bronze_root = Path(bronze).resolve()
+    specs = []
+    for hour in hours:
+        source_path = hour.path.resolve().relative_to(bronze_root).as_posix()
+        specs.append((str(hour.path.resolve()), source_path, hour.archive_hour, hour.ingested_at))
+    if not specs:
+        return (
+            spark.createDataFrame([], _event_schema()),
+            spark.createDataFrame([], _reject_schema()),
+        )
+    parsed = spark.sparkContext.parallelize(specs, numSlices=len(specs)).flatMap(parse_hour_spec)
+    parsed.cache()
+    errors = parsed.filter(is_error_row).take(1)
+    if errors:
+        parsed.unpersist()
+        raise CatalogNotPublished(str(errors[0][1]))
+    events = spark.createDataFrame(
+        parsed.filter(is_event_row).map(row_values),
+        schema=_event_schema(),
+    ).cache()
+    rejected = spark.createDataFrame(
+        parsed.filter(is_reject_row).map(row_values),
+        schema=_reject_schema(),
+    ).cache()
+    events.count()
+    rejected.count()
+    parsed.unpersist()
+    return events, rejected
+
+
+def _release_frame(frame: DataFrame) -> None:
+    try:
+        frame.unpersist()
+    except Exception:
+        return
 
 
 def _choose_metadata(responses: list[Path]) -> list[dict[str, object]]:
@@ -768,7 +825,14 @@ def _typed_count(event_type: str, flag: str | None):
 
 def _write_parquet(frame: DataFrame, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame.coalesce(1).write.mode("overwrite").parquet(str(path))
+    master = frame.sparkSession.sparkContext.master or ""
+    if is_local_master(master):
+        output = frame.coalesce(1)
+    else:
+        requested = os.environ.get("GITPULSE_OUTPUT_PARTITIONS", "").strip()
+        parts = int(requested) if requested else max(1, frame.sparkSession.sparkContext.defaultParallelism)
+        output = frame.repartition(max(1, parts))
+    output.write.mode("overwrite").parquet(str(path))
 
 
 def _validate(spark: SparkSession, partial: dict[str, Path], snapshot_id: str) -> dict[str, object]:

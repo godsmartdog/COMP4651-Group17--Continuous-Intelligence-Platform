@@ -18,7 +18,7 @@ services:
       - key: READ_ONLY_DEMO
         value: "true"
       - key: CORS_ORIGINS
-        value: "https://gitpulse-frontend.onrender.com,https://godsmartdog.github.io"
+        value: "https://gitpulse-frontend-yv48.onrender.com,https://godsmartdog.github.io"
 
   - type: web
     name: gitpulse-frontend

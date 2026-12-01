@@ -69,6 +69,36 @@ docker compose run --rm spark-pipeline \
 The API uses the saved dense embeddings for semantic query scores and keeps
 its existing TF-IDF semantic fallback when a snapshot has no dense index.
 
+## Benchmark TF-IDF scaling
+
+Run the deterministic synthetic scaling benchmark from the repository root:
+
+```bash
+docker compose --profile offline-jobs run --rm --no-deps spark-pipeline \
+  python3 benchmarks/benchmark_tfidf_scale.py
+```
+
+It generates repository documents in memory at 1,000, 10,000, and 50,000 rows,
+then reports TF-IDF vocabulary size, index build time, sparse index size, and
+warmed query latency. The synthetic corpus is for runtime scaling only; it
+cannot establish recommendation relevance or replace a benchmark on a
+representative Gold catalog.
+
+Compare TF-IDF with MiniLM dense semantic retrieval on the same generated
+corpora and query set:
+
+```bash
+docker compose --profile offline-jobs run --rm --no-deps spark-pipeline \
+  python3 benchmarks/benchmark_retrieval_comparison.py
+```
+
+The comparison reports TF-IDF vocabulary size, MiniLM embedding dimensions,
+index build time, serialized index size, and warmed query p50/p95. Model-load
+time is reported separately from index-building time. This quick comparison
+uses 100, 200, and 500 repositories, with 20 repeats per query. MiniLM indexing
+uses batches of 32, matching the builder default. The separate TF-IDF-only
+benchmark covers 1,000, 10,000, and 50,000 repositories.
+
 ## Deploy the small Render demo
 
 The Render Blueprint creates a Docker API, a static frontend, and PostgreSQL.
@@ -85,11 +115,11 @@ model-quality figures are illustrative, not measurements from this small
 sample. User preferences remain in browser `localStorage`, and user-state and
 feedback endpoints are disabled on the Render demo.
 
-The frontend expects the API at
-`https://gitpulse-api-dwhl.onrender.com`. If the Render service receives a different
-domain, update `CLOUD_API_URL` in `1_frontend/js/api.js` and the `CORS_ORIGINS`
-value in `render.yaml` to match. The deployment is demo-only: free Render
-PostgreSQL expires after 30 days.
+The deployed frontend is `https://gitpulse-frontend-yv48.onrender.com` and
+expects the API at `https://gitpulse-api-dwhl.onrender.com`. If Render assigns
+different domains, update `CLOUD_API_URL` in `1_frontend/js/api.js` and the
+`CORS_ORIGINS` value in `render.yaml` to match. The deployment is demo-only:
+free Render PostgreSQL expires after 30 days.
 
 To explicitly seed a local Compose database with the matching sample, run
 `SEED_DEMO_DATA=true DEMO_MODE=true docker compose up -d postgres backend`.

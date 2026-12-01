@@ -185,6 +185,34 @@
       "errors": 0
     }
   },
+  "tfidf_smoke_current_local": {
+    "snapshot_id": "v2026.11.11-16",
+    "corpus_repositories": 8,
+    "feature_count": 114,
+    "implementation": "ml_models.build_retrieval_indexes TF-IDF configuration",
+    "vectorizer": {
+      "sublinear_tf": true,
+      "stop_words": "english"
+    },
+    "queries": [
+      "python web api",
+      "rust compiler systems",
+      "data pipeline analytics",
+      "machine learning inference",
+      "developer tools cli"
+    ],
+    "warmup_passes_per_query": 1,
+    "runs_per_query": 100,
+    "query_runs": 500,
+    "index_build_repeats": 9,
+    "index_build_median_ms": 0.378,
+    "query_latency_p50_ms": 0.204,
+    "query_latency_p95_ms": 0.232,
+    "serialized_vectorizer_and_matrix_bytes": 5037,
+    "zero_score_runs": 100,
+    "quality_metrics": "Not measured; no judged query-repository relevance labels available.",
+    "limitation": "Eight-row local demo snapshot; smoke test only, not representative of full-catalog performance or recommendation quality."
+  },
   "user_study": "Not conducted. No participants were recruited, so precision, NDCG, and novelty are not reported.",
   "speedup_label": "1.20x faster vs. full recompute",
   "incremental_latency_label": "3.36s",

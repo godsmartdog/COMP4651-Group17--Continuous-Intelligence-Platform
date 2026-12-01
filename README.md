@@ -86,7 +86,7 @@ sample. User preferences remain in browser `localStorage`, and user-state and
 feedback endpoints are disabled on the Render demo.
 
 The frontend expects the API at
-`https://gitpulse-api.onrender.com`. If the Render service receives a different
+`https://gitpulse-api-dwhl.onrender.com`. If the Render service receives a different
 domain, update `CLOUD_API_URL` in `1_frontend/js/api.js` and the `CORS_ORIGINS`
 value in `render.yaml` to match. The deployment is demo-only: free Render
 PostgreSQL expires after 30 days.

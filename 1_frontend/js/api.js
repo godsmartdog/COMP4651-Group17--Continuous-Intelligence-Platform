@@ -1,6 +1,6 @@
 const IS_GITHUB_PAGES = window.location.hostname.includes("github.io");
 const LOCAL_API_URL = "http://localhost:8000/api/dashboard";
-const CLOUD_API_URL = window.GITPULSE_API_BASE_URL || "https://gitpulse-api.onrender.com/api/dashboard";
+const CLOUD_API_URL = window.GITPULSE_API_BASE_URL || "https://gitpulse-api-dwhl.onrender.com/api/dashboard";
 const STATIC_JSON_URL = new URL("./js/mock_data.json", window.location.href).href;
 const IS_LOCAL_HOST = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 
